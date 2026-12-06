@@ -23,20 +23,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Setup SDK FIRST
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
-      # Accept licenses AFTER SDK setup
-      - name: Accept SDK Licenses
-        shell: bash
-        run: |
-          yes | sdkmanager --licenses
-
-      - name: Install Android Components
+      - name: Install SDK Components
         run: |
           sdkmanager \
-            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;29.0.13846066"
@@ -44,20 +38,20 @@ jobs:
       - name: Extract Source ZIP
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -1)
-          test -n "$ZIP_FILE" || {
-            echo "Source ZIP not found"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "Source ZIP not found!"
             exit 1
-          }
+          fi
           mkdir -p source
           unzip -q "$ZIP_FILE" -d source
 
-      - name: Locate Gradle
+      - name: Locate Gradle Project
         run: |
           GRADLE=$(find source -name gradlew -type f | head -1)
-          test -n "$GRADLE" || {
-            echo "gradlew not found"
+          if [ -z "$GRADLE" ]; then
+            echo "gradlew not found!"
             exit 1
-          }
+          fi
           echo "PROJECT_DIR=$(dirname "$GRADLE")" >> "$GITHUB_ENV"
 
       - name: Build APK
