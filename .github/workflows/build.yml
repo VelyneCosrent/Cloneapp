@@ -4,8 +4,7 @@ name: CloneID Virtual Space Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -24,39 +23,44 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Accept Android SDK Licenses
-        shell: bash
-        run: |
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
-
+      # Setup SDK FIRST
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android NDK
-        run: sdkmanager "ndk;29.0.13846066"
+      # Accept licenses AFTER SDK setup
+      - name: Accept SDK Licenses
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses
 
-      - name: Extract ZIP
+      - name: Install Android Components
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;29.0.13846066"
+
+      - name: Extract Source ZIP
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -1)
-          if [ -z "$ZIP_FILE" ]; then
-            echo "Source ZIP not found!"
+          test -n "$ZIP_FILE" || {
+            echo "Source ZIP not found"
             exit 1
-          fi
+          }
           mkdir -p source
           unzip -q "$ZIP_FILE" -d source
 
-      - name: Locate Gradle Project
+      - name: Locate Gradle
         run: |
           GRADLE=$(find source -name gradlew -type f | head -1)
-          if [ -z "$GRADLE" ]; then
-            echo "gradlew not found!"
+          test -n "$GRADLE" || {
+            echo "gradlew not found"
             exit 1
-          fi
+          }
           echo "PROJECT_DIR=$(dirname "$GRADLE")" >> "$GITHUB_ENV"
 
-      - name: Build CloneID APK
+      - name: Build APK
         run: |
           cd "$PROJECT_DIR"
           chmod +x gradlew
@@ -65,11 +69,12 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p artifacts
-          find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" \
+          find "$PROJECT_DIR" \
+            -type f -path "*/build/outputs/apk/debug/*.apk" \
             -exec cp {} artifacts/ \;
           test -n "$(find artifacts -name '*.apk' -print -quit)"
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CloneID-VirtualSpace-APK
