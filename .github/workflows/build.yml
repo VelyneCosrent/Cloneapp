@@ -4,8 +4,7 @@ name: CloneID Virtual Space Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,24 +14,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Download repository
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v5
 
-      # 2. Setup Java
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Setup Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      # 4. Install SDK and NDK
       - name: Install Android Components
         run: |
           sdkmanager \
@@ -40,80 +35,74 @@ jobs:
             "build-tools;35.0.0" \
             "ndk;29.0.13846066"
 
-      # 5. Extract uploaded ZIP
       - name: Extract Source ZIP
-        shell: bash
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -1)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP not found!"
+            echo "Source ZIP not found!"
             exit 1
           fi
-
-          echo "Extracting: $ZIP_FILE"
 
           mkdir -p source
           unzip -q "$ZIP_FILE" -d source
 
-          echo "ZIP extraction completed."
+      - name: Patch VirtualActivityManager
+        run: |
+          FILE=$(find source -name VirtualActivityManager.java | head -1)
 
-      # 6. Automatically patch Java source
-      - name: Patch VirtualSpace Source
+          test -n "$FILE" || {
+            echo "VirtualActivityManager.java not found!"
+            exit 1
+          }
+
+          sed -i '\|vInfo.app = info.app;|d' "$FILE"
+
+      - name: Patch CloneSelectActivity
         shell: bash
         run: |
-          FILE=$(find source -type f \
-            -name "VirtualActivityManager.java" | head -1)
+          python3 - <<'PY'
+          from pathlib import Path
 
-          if [ -z "$FILE" ]; then
-            echo "ERROR: VirtualActivityManager.java not found!"
-            exit 1
-          fi
+          files = list(Path("source").rglob("CloneSelectActivity.java"))
 
-          echo "Patching: $FILE"
+          if not files:
+              raise SystemExit("CloneSelectActivity.java not found!")
 
-          if grep -qF 'vInfo.app = info.app;' "$FILE"; then
-            sed -i '\|vInfo.app = info.app;|d' "$FILE"
-            echo "Patch successfully applied."
-          else
-            echo "Target line not found."
-            echo "Checking existing source..."
-            grep -n 'vInfo.app\|vInfo.service' "$FILE" || true
-          fi
+          file = files[0]
+          content = file.read_text()
 
-      # 7. Find Gradle project
+          old = 'getString(R.string.toast_clone_success) + ": " + appName'
+          new = 'getString(R.string.toast_clone_success)'
+
+          if old not in content:
+              raise SystemExit("Expected Toast expression not found; source needs inspection.")
+
+          content = content.replace(old, new, 1)
+          file.write_text(content)
+
+          print("CloneSelectActivity patch applied:", file)
+          PY
+
       - name: Locate Gradle Project
         shell: bash
         run: |
-          GRADLE=$(find source -type f \
-            -name gradlew | head -1)
+          GRADLE=$(find source -name gradlew -type f | head -1)
 
           if [ -z "$GRADLE" ]; then
-            echo "ERROR: gradlew not found!"
+            echo "gradlew not found!"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$GRADLE")
+          echo "PROJECT_DIR=$(dirname "$GRADLE")" >> "$GITHUB_ENV"
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project found: $PROJECT_DIR"
-
-      # 8. Build APK
-      - name: Build CloneID APK
-        shell: bash
+      - name: Build APK
         run: |
           cd "$PROJECT_DIR"
-
           chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace
-
-      # 9. Collect APK
       - name: Collect APK
-        shell: bash
         run: |
           mkdir -p artifacts
 
@@ -122,15 +111,11 @@ jobs:
             -path "*/build/outputs/apk/debug/*.apk" \
             -exec cp {} artifacts/ \;
 
-          if ! find artifacts -name "*.apk" | grep -q .; then
-            echo "ERROR: APK output not found!"
-            exit 1
-          fi
+          test -n "$(find artifacts -name '*.apk' -print -quit)"
 
           ls -lh artifacts/
 
-      # 10. Upload APK
-      - name: Upload CloneID APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CloneID-VirtualSpace-APK
