@@ -4,7 +4,8 @@ name: CloneID Virtual Space Build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -14,63 +15,125 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # 1. Download repository
+      - name: Checkout Repository
+        uses: actions/checkout@v5
 
+      # 2. Setup Java
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      - name: Install SDK Components
+      # 4. Install SDK and NDK
+      - name: Install Android Components
         run: |
           sdkmanager \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;29.0.13846066"
 
+      # 5. Extract uploaded ZIP
       - name: Extract Source ZIP
+        shell: bash
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -1)
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -1)
+
           if [ -z "$ZIP_FILE" ]; then
-            echo "Source ZIP not found!"
+            echo "ERROR: Source ZIP not found!"
             exit 1
           fi
+
+          echo "Extracting: $ZIP_FILE"
+
           mkdir -p source
           unzip -q "$ZIP_FILE" -d source
 
-      - name: Locate Gradle Project
+          echo "ZIP extraction completed."
+
+      # 6. Automatically patch Java source
+      - name: Patch VirtualSpace Source
+        shell: bash
         run: |
-          GRADLE=$(find source -name gradlew -type f | head -1)
-          if [ -z "$GRADLE" ]; then
-            echo "gradlew not found!"
+          FILE=$(find source -type f \
+            -name "VirtualActivityManager.java" | head -1)
+
+          if [ -z "$FILE" ]; then
+            echo "ERROR: VirtualActivityManager.java not found!"
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$GRADLE")" >> "$GITHUB_ENV"
 
-      - name: Build APK
+          echo "Patching: $FILE"
+
+          if grep -qF 'vInfo.app = info.app;' "$FILE"; then
+            sed -i '\|vInfo.app = info.app;|d' "$FILE"
+            echo "Patch successfully applied."
+          else
+            echo "Target line not found."
+            echo "Checking existing source..."
+            grep -n 'vInfo.app\|vInfo.service' "$FILE" || true
+          fi
+
+      # 7. Find Gradle project
+      - name: Locate Gradle Project
+        shell: bash
+        run: |
+          GRADLE=$(find source -type f \
+            -name gradlew | head -1)
+
+          if [ -z "$GRADLE" ]; then
+            echo "ERROR: gradlew not found!"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLE")
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project found: $PROJECT_DIR"
+
+      # 8. Build APK
+      - name: Build CloneID APK
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
 
+          chmod +x gradlew
+
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
+
+      # 9. Collect APK
       - name: Collect APK
+        shell: bash
         run: |
           mkdir -p artifacts
-          find "$PROJECT_DIR" \
-            -type f -path "*/build/outputs/apk/debug/*.apk" \
-            -exec cp {} artifacts/ \;
-          test -n "$(find artifacts -name '*.apk' -print -quit)"
 
-      - name: Upload APK
+          find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            -exec cp {} artifacts/ \;
+
+          if ! find artifacts -name "*.apk" | grep -q .; then
+            echo "ERROR: APK output not found!"
+            exit 1
+          fi
+
+          ls -lh artifacts/
+
+      # 10. Upload APK
+      - name: Upload CloneID APK
         uses: actions/upload-artifact@v4
         with:
           name: CloneID-VirtualSpace-APK
           path: artifacts/*.apk
           if-no-files-found: error
+          retention-days: 14
